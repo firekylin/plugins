@@ -33,6 +33,8 @@ packages through `pnpm-workspace.yaml`.
 
 - [`firekylin-plugin-embed`](packages/embed): automatically embed supported standalone media and code URLs.
 
+- [`firekylin-plugin-simply-static`](packages/simply-static): export public sites as static HTML/ZIP, with a durable worker, static search, forms/comments integration, and hosting adapters.
+
 ## Publishing
 
 Packages are published automatically through npm trusted publishing after their

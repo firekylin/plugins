@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>站内搜索</title>
+  <link rel="stylesheet" href="static-search.css">
+  <script src="static-search.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>站内搜索</h1>
+    <form data-static-search role="search">
+      <label for="query">搜索文章</label>
+      <input id="query" name="q" type="search" autocomplete="off">
+      <button type="submit">搜索</button>
+    </form>
+    <p data-search-status role="status">正在加载搜索索引…</p>
+    <ol data-search-results></ol>
+  </main>
+</body>
+</html>
