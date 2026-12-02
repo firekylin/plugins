@@ -75,7 +75,10 @@ class BackupService {
   async options() { return this.getModel('options').getOptions(true) }
 
   async config() {
-    const options = await this.options();
+    const model = this.getModel('options');
+    const options = typeof model.getOptionValues === 'function'
+      ? await model.getOptionValues([OPTION_CONFIG])
+      : await this.options();
     return cleanConfig(parse(options[OPTION_CONFIG]));
   }
 
