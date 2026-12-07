@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 
 const OPTION_KEY = 'plugin_say_settings';
 const SAY_TYPE = 3;
-const KINDS = new Set(['text', 'image', 'textpic', 'voice', 'location', 'link', 'music']);
+const KINDS = new Set(['text', 'image', 'textpic', 'voice', 'video', 'location', 'link', 'music']);
 const STATUSES = new Set(['public', 'private', 'hidden']);
 const DEFAULT_SETTINGS = Object.freeze({
   enabled: true,
@@ -136,6 +136,22 @@ function normalize(input = {}) {
     if (!data.images.length) throw Object.assign(new Error('At least one image URL is required'), {status: 400});
   }
   if (kind === 'voice') data.mediaUrl = safeUrl(input.mediaUrl, 'Voice URL');
+  if (kind === 'video') {
+    const url = String(input.mediaUrl || '').trim();
+    // Firekylin's local provider returns a site-relative path.
+    if (/[\u0000-\u0020\u007f\\]/.test(url)) {
+      throw Object.assign(new Error('Video URL must be a valid URL'), {status: 400});
+    }
+    if (/^\/(?!\/)/.test(url)) {
+      data.mediaUrl = url.slice(0, 2048);
+    } else {
+      data.mediaUrl = safeUrl(url, 'Video URL');
+      if (data.mediaUrl) {
+        const {username, password} = new URL(data.mediaUrl);
+        if (username || password) throw Object.assign(new Error('Video URL cannot contain credentials'), {status: 400});
+      }
+    }
+  }
   if (kind === 'location') {
     if (input.latitude === '' || input.latitude === null || typeof input.latitude === 'undefined' ||
         input.longitude === '' || input.longitude === null || typeof input.longitude === 'undefined') {
@@ -162,6 +178,7 @@ function normalize(input = {}) {
     data.cover = input.cover ? safeUrl(input.cover, 'Cover URL') : '';
   }
   if (!text && kind === 'text') throw Object.assign(new Error('Say content is required'), {status: 400});
+  if (kind === 'video' && !data.mediaUrl) throw Object.assign(new Error('Video URL is required'), {status: 400});
   if (kind === 'voice' && !data.mediaUrl) throw Object.assign(new Error('Voice URL is required'), {status: 400});
   if (['link', 'music'].includes(kind) && !data.url) throw Object.assign(new Error('URL is required'), {status: 400});
   return data;

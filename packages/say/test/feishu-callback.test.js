@@ -237,10 +237,11 @@ for (const messageType of ['audio', 'image']) {
         return {ok: true, json: async() => ({tenant_access_token: 'test', expire: 7200})};
       }
       assert.equal(new URL(value).searchParams.get('type'), messageType === 'audio' ? 'file' : 'image');
-      return {ok: true, headers: new Headers({'content-type': messageType === 'audio'
-        ? 'application/ogg' : 'image/png'}), arrayBuffer: async() => messageType === 'audio'
+      return new Response(messageType === 'audio'
         ? Buffer.concat([Buffer.from('OggS'), Buffer.alloc(24), Buffer.from('OpusHead')])
-        : Buffer.from('89504e470d0a1a0a', 'hex')};
+        : Buffer.from('89504e470d0a1a0a', 'hex'), {headers: {
+        'content-type': messageType === 'audio' ? 'application/ogg' : 'image/png'
+      }});
     });
     const payload = message(`registered-${messageType}`);
     payload.event.message = {message_id: `om_${messageType}`, message_type: messageType,
@@ -300,9 +301,10 @@ for (const kind of ['image', 'audio']) {
         if (String(value).includes('/auth/')) return {ok: true,
           json: async() => ({tenant_access_token: 'test', expire: 7200})};
         assert.equal(new URL(value).searchParams.get('type'), kind === 'audio' ? 'file' : 'image');
-        return {ok: true, headers: new Headers({'content-type': kind === 'audio' ? 'application/ogg' : 'image/png'}),
-          arrayBuffer: async() => kind === 'audio' ? Buffer.from('OggS-opus-fixture')
-            : Buffer.from('89504e470d0a1a0a', 'hex')};
+        return new Response(kind === 'audio' ? Buffer.from('OggS-opus-fixture')
+          : Buffer.from('89504e470d0a1a0a', 'hex'), {headers: {
+          'content-type': kind === 'audio' ? 'application/ogg' : 'image/png'
+        }});
       });
       const payload = message(`unified-${kind}-${outcome}`);
       payload.event.message = {message_id: `om_unified_${kind}_${outcome}`, message_type: kind,
@@ -375,4 +377,42 @@ test('Feishu publishes from another platform-validated sender under the configur
   await request(encrypt(message('another-publisher', 'ou_new')), {signed: true});
   assert.equal(published.length, 1);
   assert.equal(author, settings.authorId);
+});
+
+test('Feishu accepts top-level MP4, downloads file rather than poster and replies after upload and save', async t => {
+  const video = require('node:fs').readFileSync(require('node:path').join(__dirname, 'fixtures/video.mp4'));
+  const order = [];
+  const {request, published} = setup(t, {feishuAppId: settings.feishuAppId, feishuAppSecret: 'test'},
+    {upload: async input => {
+      order.push('upload');
+      assert.equal(input.mime, 'video/mp4');
+      assert.equal(input.ownerId, settings.authorId);
+      assert.deepEqual(input.data, video);
+      return {url: '/uploads/video.mp4', id: 10};
+    }});
+  t.mock.method(SayService.prototype, 'create', async(input, authorId) => {
+    order.push('save');
+    published.push(input);
+    assert.equal(authorId, settings.authorId);
+    return {...input, id: 42};
+  });
+  t.mock.method(feishuReply, 'reply', async(_event, reply) => {
+    assert.match(reply, /发布成功.*#42/);
+    order.push('reply');
+  });
+  t.mock.method(global, 'fetch', async value => {
+    const url = new URL(value);
+    if (url.pathname.includes('/auth/')) {
+      return Response.json({tenant_access_token: 'test', expire: 7200});
+    }
+    assert.match(url.href, /\/messages\/om_video\/resources\/file_video\?type=file$/);
+    return new Response(video, {headers: {'content-type': 'application/octet-stream'}});
+  });
+  const payload = message('top-level-video');
+  payload.event.message = {message_id: 'om_video', message_type: 'media',
+    content: JSON.stringify({file_key: 'file_video', image_key: 'img_poster'})};
+  await request(encrypt(payload), {signed: true});
+  await request(encrypt(payload), {signed: true});
+  assert.deepEqual(order, ['upload', 'save', 'reply']);
+  assert.deepEqual(published, [{kind: 'video', status: 'public', mediaUrl: '/uploads/video.mp4', source: '飞书'}]);
 });

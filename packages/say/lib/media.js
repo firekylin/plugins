@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const {isMp4Video} = require('./mp4');
 
 const MAX_BYTES = 20 * 1024 * 1024;
 const wechatTokens = new Map();
@@ -8,7 +9,7 @@ const feishuTokens = new Map();
 const ALLOWED = new Map([
   ['image/jpeg', '.jpg'], ['image/png', '.png'], ['image/gif', '.gif'], ['image/webp', '.webp'],
   ['audio/wav', '.wav'], ['audio/mpeg', '.mp3'], ['audio/amr', '.amr'], ['audio/amr-wb', '.amr'], ['audio/ogg', '.ogg'],
-  ['application/octet-stream', '']
+  ['video/mp4', '.mp4'], ['application/octet-stream', '']
 ]);
 
 function cleanName(value, fallback = 'say-media') {
@@ -41,6 +42,7 @@ function isWave(buffer) {
 }
 
 function detectedType(buffer) {
+  if (isMp4Video(buffer)) return 'video/mp4';
   if (isWave(buffer)) return 'audio/wav';
   if (buffer.length >= 3 && buffer.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))) return 'image/jpeg';
   if (buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
@@ -60,7 +62,11 @@ function decodeBase64Media(value) {
   let mime = '';
   const data = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(source);
   if (data) [, mime, source] = data;
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(source.replace(/\s/g, ''))) {
+  source = source.replace(/\s/g, '');
+  if (source.length > 4 * Math.ceil(MAX_BYTES / 3)) {
+    throw Object.assign(new Error('Media must be between 1 byte and 20 MB'), {status: 400, code: 'MEDIA_SIZE_INVALID'});
+  }
+  if (source.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(source)) {
     throw Object.assign(new Error('Invalid base64 media'), {status: 400});
   }
   const buffer = Buffer.from(source, 'base64');
@@ -108,7 +114,7 @@ function validationError(message, code, buffer, mime) {
   });
 }
 
-async function uploadBuffer(buffer, {filename, mime, userId}, dependencies = {}) {
+async function uploadBuffer(buffer, {filename, mime, userId, expectedMime}, dependencies = {}) {
   if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_BYTES) {
     throw validationError('Media must be between 1 byte and 20 MB', 'MEDIA_SIZE_INVALID', buffer, mime);
   }
@@ -122,9 +128,9 @@ async function uploadBuffer(buffer, {filename, mime, userId}, dependencies = {})
   const detected = detectedType(buffer);
   const extensionType = new Map([['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.png', 'image/png'],
     ['.gif', 'image/gif'], ['.webp', 'image/webp'], ['.mp3', 'audio/mpeg'], ['.amr', 'audio/amr'],
-    ['.ogg', 'audio/ogg'], ['.opus', 'audio/ogg'], ['.wav', 'audio/wav']])
+    ['.ogg', 'audio/ogg'], ['.opus', 'audio/ogg'], ['.wav', 'audio/wav'], ['.mp4', 'video/mp4']])
     .get(path.extname(String(filename || '')).toLowerCase());
-  if (!detected || (mime !== 'application/octet-stream' && detected !== mime) ||
+  if (!detected || (expectedMime && detected !== expectedMime) || (mime !== 'application/octet-stream' && detected !== mime) ||
       (mime === 'application/octet-stream' && extensionType && !detected.startsWith(extensionType.split('/')[0] + '/'))) {
     throw validationError('Media content does not match its declared type', 'MEDIA_TYPE_MISMATCH', buffer, mime);
   }
@@ -159,7 +165,25 @@ async function uploadBase64(value, options, dependencies) {
   const decoded = decodeBase64Media(value);
   if (!decoded) return '';
   const mime = decoded.mime || options.mime || 'application/octet-stream';
-  return uploadBuffer(decoded.buffer, {filename: options.filename, mime, userId: options.userId}, dependencies);
+  return uploadBuffer(decoded.buffer, {...options, mime}, dependencies);
+}
+
+async function readMediaBody(response, source) {
+  const sizeError = () => Object.assign(new Error(`${source} exceeds 20 MB`), {code: 'MEDIA_SIZE_INVALID'});
+  if (Number(response.headers.get('content-length')) > MAX_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw sizeError();
+  }
+  if (!response.body) throw Object.assign(new Error('Empty media response'), {code: 'MEDIA_SIZE_INVALID'});
+  const chunks = [];
+  let bytes = 0;
+  // Leaving the stream iterator on overflow cancels the response upstream.
+  for await (const chunk of response.body) {
+    bytes += chunk.byteLength;
+    if (bytes > MAX_BYTES) throw sizeError();
+    chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+  }
+  return Buffer.concat(chunks, bytes);
 }
 
 async function wecomAccessToken(settings, fetchImpl = global.fetch) {
@@ -185,8 +209,7 @@ async function downloadWecomMedia(mediaId, settings, fetchImpl = global.fetch) {
     const result = await response.json();
     throw new Error(`WeCom media error: ${result.errmsg || result.errcode}`);
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.length > MAX_BYTES) throw new Error('WeCom media exceeds 20 MB');
+  const buffer = await readMediaBody(response, 'WeCom media');
   const disposition = response.headers.get('content-disposition') || '';
   const filename = /filename="?([^";]+)"?/i.exec(disposition)?.[1] || `wecom-${mediaId}${ALLOWED.get(mime) || ''}`;
   return {buffer, filename: cleanName(filename), mime};
@@ -223,8 +246,7 @@ async function downloadWechatMedia(mediaId, settings, fetchImpl = global.fetch) 
     const result = await response.json();
     throw new Error(`WeChat media error: ${result.errmsg || result.errcode}`);
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.length > MAX_BYTES) throw new Error('WeChat media exceeds 20 MB');
+  const buffer = await readMediaBody(response, 'WeChat media');
   const disposition = response.headers.get('content-disposition') || '';
   const filename = /filename="?([^";]+)"?/i.exec(disposition)?.[1] || `wechat-${mediaId}${ALLOWED.get(mime) || ''}`;
   return {buffer, filename: cleanName(filename), mime};
@@ -285,10 +307,7 @@ async function downloadFeishuResource(messageId, fileKey, type, settings, fetchI
       {feishuCode: result.code, httpStatus: response.status});
   }
   if (mime === 'audio/opus') mime = 'audio/ogg';
-  const declaredLength = Number(response.headers.get('content-length') || 0);
-  if (declaredLength > MAX_BYTES) throw new Error('Feishu resource exceeds 20 MB');
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.length > MAX_BYTES) throw new Error('Feishu resource exceeds 20 MB');
+  const buffer = await readMediaBody(response, 'Feishu resource');
   const disposition = response.headers.get('content-disposition') || '';
   const filename = /filename="?([^";]+)"?/i.exec(disposition)?.[1] || `feishu-${fileKey}${ALLOWED.get(mime) || ''}`;
   return {buffer, filename: cleanName(filename), mime};
