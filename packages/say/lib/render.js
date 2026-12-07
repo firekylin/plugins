@@ -12,6 +12,7 @@ function media(item, options = {}) {
   if (['image', 'textpic'].includes(item.kind)) {
     return `<div class="say-images">${item.images.map(url => `<img src="${escapeHtml(url)}" loading="lazy" alt="">`).join('')}</div>`;
   }
+  if (item.kind === 'video') return `<video class="say-video" controls playsinline preload="none" src="${escapeHtml(item.mediaUrl)}"></video>`;
   if (item.kind === 'voice') return `<audio controls preload="none" src="${escapeHtml(item.mediaUrl)}"></audio>`;
   if (item.kind === 'location') {
     const label = escapeHtml(item.label || `${item.latitude}, ${item.longitude}`);
@@ -99,7 +100,7 @@ function renderSayPage(result, {amapKey = '', viewModel, ...options} = {}) {
   <title>${escapeHtml(page.title)}</title><style>
   body{margin:0;background:#f5f5f5;color:#222;font:16px/1.7 system-ui,sans-serif}.say-wrap{max-width:720px;margin:0 auto;padding:32px 20px}
   h1{font-size:28px}.say-item{background:#fff;border-radius:10px;padding:20px 24px;margin:16px 0;box-shadow:0 1px 3px #0001}
-  .say-images{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:12px}.say-images img{width:100%;border-radius:6px}
+  .say-images{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:12px}.say-images img{width:100%;border-radius:6px}.say-video{display:block;max-width:100%;max-height:70vh;margin-top:12px;border-radius:6px}
   .say-map{display:block;width:100%;max-height:240px;object-fit:cover;border-radius:6px}.say-card{display:flex;gap:12px;align-items:center;margin-top:12px}.say-card img{width:72px;height:72px;object-fit:cover;border-radius:6px}.say-card p{margin:0}.say-card small{display:block;color:#888}
   footer{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;color:#888;font-size:13px}footer time{margin-left:auto}a{color:#1677ff;text-decoration:none}
   nav{display:flex;justify-content:space-between;margin-top:24px}.say-empty{color:#888}</style></head><body><main class="say-wrap">

@@ -1,5 +1,7 @@
 'use strict';
 const test = require('node:test');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
 const assert = require('node:assert/strict');
 const {createQqPublisher} = require('../lib/qq-publisher');
 const {createMediaClient} = require('../lib/media');
@@ -71,6 +73,22 @@ test('QQ image attachment uses the actual host media client and preserves captio
   assert.equal(f.uploads[0].ownerId, 7);
   assert.equal(f.writes[0].input.kind, 'textpic');
   assert.deepEqual(f.writes[0].input.images, ['https://storage.test/media']);
+});
+
+test('QQ publishes one MP4 with its caption and owner without duplicating the upload', async() => {
+  const f = fixture();
+  const video = readFileSync(join(__dirname, 'fixtures/video.mp4'));
+  f.api.download = async() => ({buffer: video, filename: 'clip.mp4', mime: 'video/mp4'});
+  const event = f.event({attachments: [{content_type: 'video/mp4', url: 'https://multimedia.nt.qq.com.cn/clip'}]});
+  await f.run(event);
+  await f.run(event);
+  assert.equal(f.uploads.length, 1);
+  assert.equal(f.uploads[0].mime, 'video/mp4');
+  assert.equal(f.uploads[0].ownerId, 7);
+  assert.deepEqual(f.writes, [{input: {kind: 'video', text: 'Hello #QQ', mediaUrl: 'https://storage.test/media',
+    status: 'public', source: 'QQ'}, author: 7}]);
+  assert.equal(f.replies.length, 1);
+  assert.match(f.replies[0][2], /发布成功.*#1/);
 });
 
 test('QQ native voice uses validated WAV through host media, rejects raw SILK safely', async() => {
@@ -145,7 +163,8 @@ test('QQ stop or author revocation during download prevents subsequent upload an
 
 test('QQ rejects unsupported structured and mixed attachments without downloading', async() => {
   const f = fixture();
-  for (const data of [{message_type: 103}, {attachments: [{content_type: 'video/mp4'}]},
+  for (const data of [{message_type: 103}, {attachments: [{content_type: 'video/quicktime'}]},
+    {attachments: [{content_type: 'image/jpeg'}, {content_type: 'video/mp4'}]},
     {attachments: [{content_type: 'image/jpeg'}, {content_type: 'audio/mpeg'}]}]) {
     await f.run(f.event({id: JSON.stringify(data), ...data}));
   }

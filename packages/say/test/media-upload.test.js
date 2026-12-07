@@ -84,8 +84,8 @@ test('Feishu resource download uses file endpoint and preserves Ogg bytes throug
     if (url.includes('/auth/')) return {ok: true, json: async() => ({tenant_access_token: 'test', expire: 7200})};
     assert.match(url, /messages\/om_audio\/resources\/file_audio\?type=file$/);
     downloaded = true;
-    return {ok: true, headers: new Headers({'content-type': 'application/ogg',
-      'content-disposition': 'attachment; filename="voice.opus"'}), arrayBuffer: async() => ogg};
+    return new Response(ogg, {headers: {'content-type': 'application/ogg',
+      'content-disposition': 'attachment; filename="voice.opus"'}});
   });
   assert.equal(downloaded, true);
   assert.equal(await uploadBuffer(media.buffer, {...media, userId: 42}, {

@@ -3,7 +3,7 @@
 const {createHash} = require('node:crypto');
 const feedback = require('./publish-feedback');
 const {whoami} = require('./commands');
-const HELP = '发送文本、图片、图文或语音可公开发布碎语；纯链接发布为链接。/merge ID1,ID2 合并；/whoami 查看自己的 OpenID。暂不支持群聊、频道、视频、文件、位置和引用消息。';
+const HELP = '发送文本、图片、图文、语音或 MP4 视频可公开发布碎语；纯链接发布为链接。/merge ID1,ID2 合并；/whoami 查看自己的 OpenID。暂不支持群聊、频道、普通文件、位置和引用消息。';
 
 // In-memory reply receipts supplement the injected durable claim for Webhook delivery.
 function createQqPublisher({service, mediaClient, logger, isActive = () => true, claim = async() => true}) {
@@ -58,22 +58,26 @@ function createQqPublisher({service, mediaClient, logger, isActive = () => true,
           if (identity) { diagnostic('WHOAMI'); result = identity }
           else if (text === '/help') result = {reply: HELP};
           else if ((message.message_type !== undefined && ![0].includes(message.message_type)) || message.msg_elements?.length || message.ark_data) {
-            result = {reply: '暂不支持卡片或引用消息，请直接发送文本、图片或语音。'};
+            result = {reply: '暂不支持卡片或引用消息，请直接发送文本、图片、语音或 MP4 视频。'};
           } else if (message.attachments?.length) {
             const attachments = message.attachments;
             const images = attachments.every(item => /^image\/(jpeg|png|gif|webp)$/i.test(item.content_type));
             const voice = attachments.length === 1 && /^(voice$|audio\/|application\/ogg$)/i.test(attachments[0].content_type);
-            if (attachments.length > 10 || (!images && !voice)) result = {reply: '暂不支持这些附件或混合类型；请发送最多 10 张图片，或单条语音。'};
+            const video = attachments.length === 1 && /^video\/mp4(?:\s*;|$)/i.test(attachments[0].content_type);
+            if (attachments.length > 10 || (!images && !voice && !video)) {
+              result = {reply: '暂不支持这些附件或混合类型；请发送最多 10 张图片、单条语音或单个 MP4 视频。'};
+            }
             else {
               const urls = [];
               for (const attachment of attachments) {
                 await authorized();
                 const media = await feedback.step('download', () => api.download(attachment));
                 await authorized();
-                urls.push(await feedback.step('upload', () => mediaClient.uploadBuffer(media.buffer, {...media, userId: settings.authorId})));
+                urls.push(await feedback.step('upload', () => mediaClient.uploadBuffer(media.buffer,
+                  {...media, userId: settings.authorId, expectedMime: video ? 'video/mp4' : undefined})));
               }
               result = await save(images ? {kind: text ? 'textpic' : 'image', text, images: urls}
-                : {kind: 'voice', text, mediaUrl: urls[0]});
+                : {kind: video ? 'video' : 'voice', text, mediaUrl: urls[0]});
             }
           } else if (/^\/merge\s+/.test(text)) {
             await authorized();

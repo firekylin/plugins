@@ -25,7 +25,7 @@ const feishuEvents = new Map();
 const feishuInFlight = new Map();
 
 const kindOptions = [
-  ['文本', 'text'], ['图片', 'image'], ['图文', 'textpic'], ['语音', 'voice'],
+  ['文本', 'text'], ['图片', 'image'], ['图文', 'textpic'], ['语音', 'voice'], ['视频', 'video'],
   ['位置', 'location'], ['链接', 'link'], ['音乐', 'music']
 ].map(([label, value]) => ({label, value}));
 const statusOptions = [
@@ -56,7 +56,7 @@ const publishFields = [
   {name: 'tags', type: 'text', label: '标签', description: '可选，使用逗号分隔。'},
   {name: 'images', type: 'code', label: '图片 URL', required: true, visibleWhen: {field: 'kind', values: ['image', 'textpic']},
     description: '每行一个 URL，或填写 JSON 数组。'},
-  {name: 'mediaUrl', type: 'url', label: '语音 URL', required: true, visibleWhen: {field: 'kind', values: ['voice']}},
+  {name: 'mediaUrl', type: 'url', label: '音视频 URL', required: true, visibleWhen: {field: 'kind', values: ['voice', 'video']}},
   {name: 'latitude', type: 'text', label: '纬度', required: true, visibleWhen: {field: 'kind', values: ['location']},
     description: '范围 -90 到 90。'},
   {name: 'longitude', type: 'text', label: '经度', required: true, visibleWhen: {field: 'kind', values: ['location']},
@@ -69,10 +69,13 @@ const publishFields = [
   {name: 'artist', type: 'text', label: '音乐作者', visibleWhen: {field: 'kind', values: ['music']}},
   {name: 'cover', type: 'url', label: '封面 URL', visibleWhen: {field: 'kind', values: ['link', 'music']}}
 ];
-const textPublishFields = [
+const newPublishFields = [
+  {...publishFields[0], options: kindOptions.filter(option => ['text', 'video'].includes(option.value))},
   {name: 'status', type: 'radio', label: '状态', required: true, options: statusOptions},
   {name: 'allowComments', type: 'switch', label: '允许评论', description: '默认允许评论；提交后须后台审核。'},
-  {name: 'text', type: 'code', label: '内容', required: true, description: '使用 #标签 可自动提取标签。'}
+  {name: 'text', type: 'code', label: '内容', description: '文本必填；视频可选附言。使用 #标签 可自动提取标签。'},
+  {...publishFields.find(field => field.name === 'mediaUrl'), label: '视频 URL',
+    visibleWhen: {field: 'kind', values: ['video']}, description: '可先在媒体管理上传 MP4，再粘贴完整 URL。'}
 ];
 
 function defaultPublish() {
@@ -103,8 +106,14 @@ async function ingestApiMedia(body, userId, mediaClient) {
       mediaClient.uploadBase64(value, {filename: `say-image-${Date.now()}-${index}.jpg`,
         mime: body.imageMime || 'image/jpeg', userId})))];
   }
-  if (body.mediaBase64) input.mediaUrl = await mediaClient.uploadBase64(body.mediaBase64,
-    {filename: body.mediaName || `say-voice-${Date.now()}.mp3`, mime: body.mediaMime || 'audio/mpeg', userId});
+  if (body.mediaBase64) {
+    const video = body.kind === 'video';
+    input.mediaUrl = await mediaClient.uploadBase64(body.mediaBase64, {
+      filename: body.mediaName || `say-${video ? 'video' : 'voice'}-${Date.now()}.${video ? 'mp4' : 'mp3'}`,
+      mime: body.mediaMime || (video ? 'video/mp4' : 'audio/mpeg'),
+      expectedMime: video ? 'video/mp4' : undefined, userId
+    });
+  }
   return input;
 }
 
@@ -139,11 +148,12 @@ async function fromWecom(message, settings, mediaClient) {
       source: '企业微信'})) : {kind: 'text', status: 'public', text, source: '企业微信'};
     return {item: await feedback.step('save', () => service.create(input, settings.authorId))};
   }
-  if (type === 'image' || type === 'voice') {
+  if (['image', 'voice', 'video'].includes(type)) {
     if (!settings.wecomCorpSecret) throw new Error('WeCom CorpSecret is not configured');
     const media = await feedback.step('download', () => downloadWecomMedia(message.MediaId, settings));
-    const url = await feedback.step('upload', () => mediaClient.uploadBuffer(media.buffer, {...media, userId: settings.authorId}));
-    const input = type === 'image' ? {kind: 'image', images: [url]} : {kind: 'voice', mediaUrl: url};
+    const url = await feedback.step('upload', () => mediaClient.uploadBuffer(media.buffer,
+      {...media, userId: settings.authorId, expectedMime: type === 'video' ? 'video/mp4' : undefined}));
+    const input = type === 'image' ? {kind: 'image', images: [url]} : {kind: type, mediaUrl: url};
     return {item: await feedback.step('save', () => service.create({...input, status: 'public', source: '企业微信'}, settings.authorId))};
   }
   if (type === 'location') return {item: await feedback.step('save', () => service.create({kind: 'location', status: 'public',
@@ -216,11 +226,12 @@ async function fromWechat(message, settings, mediaClient) {
     return {item: await feedback.step('save', () => service.create({kind: 'image', images: [url], status: 'public',
       source: '微信公众号'}, settings.authorId))};
   }
-  if (type === 'voice') {
+  if (['voice', 'video', 'shortvideo'].includes(type)) {
     if (!settings.wechatAppSecret) throw new Error('WeChat AppSecret is not configured');
     const media = await feedback.step('download', () => downloadWechatMedia(message.MediaId, settings));
-    const url = await feedback.step('upload', () => mediaClient.uploadBuffer(media.buffer, {...media, userId: settings.authorId}));
-    return {item: await feedback.step('save', () => service.create({kind: 'voice', mediaUrl: url, status: 'public',
+    const url = await feedback.step('upload', () => mediaClient.uploadBuffer(media.buffer,
+      {...media, userId: settings.authorId, expectedMime: type === 'voice' ? undefined : 'video/mp4'}));
+    return {item: await feedback.step('save', () => service.create({kind: type === 'voice' ? 'voice' : 'video', mediaUrl: url, status: 'public',
       source: '微信公众号'}, settings.authorId))};
   }
   if (type === 'location') return {item: await feedback.step('save', () => service.create({kind: 'location', status: 'public',
@@ -292,11 +303,13 @@ async function fromFeishu(message, settings, mediaClient) {
     const url = await feedback.step('upload', () => mediaClient.uploadBuffer(media.buffer, {...media, userId: settings.authorId}));
     return save({kind: 'image', status: 'public', images: [url], source});
   }
-  if (message.messageType === 'audio') {
+  if (['audio', 'media'].includes(message.messageType)) {
+    const video = message.messageType === 'media';
     const media = await feedback.step('download',
       () => downloadFeishuResource(message.messageId, message.content.file_key, 'file', settings));
-    const url = await feedback.step('upload', () => mediaClient.uploadBuffer(media.buffer, {...media, userId: settings.authorId}));
-    return save({kind: 'voice', status: 'public', mediaUrl: url, source});
+    const url = await feedback.step('upload', () => mediaClient.uploadBuffer(media.buffer,
+      {...media, expectedMime: video ? 'video/mp4' : undefined, userId: settings.authorId}));
+    return save({kind: video ? 'video' : 'voice', status: 'public', mediaUrl: url, source});
   }
   if (message.messageType === 'location') {
     return save({kind: 'location', status: 'public', latitude: message.content.latitude,
@@ -496,7 +509,7 @@ module.exports = {
             idLink: [{label: String(item.id), href: detailUrl(item.id)}],
             kind: kindOptions.find(option => option.value === item.kind)?.label || item.kind,
             status: statusOptions.find(option => option.value === item.status)?.label || item.status,
-            content: item.text || item.title || item.url, tags: item.tags.map(tag => `#${tag}`).join(' '),
+            content: item.text || item.title || item.url || item.mediaUrl, tags: item.tags.map(tag => `#${tag}`).join(' '),
             createdAt: formatAdminDate(item.createdAt), actions: [
               {label: '编辑', href: `/admin/plugins/say/edit?id=${item.id}`},
               {label: item.status === 'public' ? '设为私密' : '设为公开', action: 'toggle-say',
@@ -509,7 +522,7 @@ module.exports = {
       }
     });
     ctx.admin.registerPage({id: 'publish', panel: 'say', title: '发布碎语', menu: false,
-      description: '发布一条纯文本碎语。',
+      description: '发布文本或视频碎语。',
       load: async() => ({sections: [{type: 'form', id: 'publish-say'}]})});
     ctx.admin.registerPage({id: 'edit', panel: 'say', title: '编辑碎语', menu: false,
       description: '修改单条碎语的内容与状态。',
@@ -531,9 +544,13 @@ module.exports = {
       ]})
     });
 
-    ctx.admin.registerForm({id: 'publish-say', page: 'publish', title: '碎语内容', submitLabel: '发布', fields: textPublishFields,
-      load: async() => ({status: 'public', allowComments: true, text: ''}), submit: async(values, context) => {
-        return feedback.adminResult(() => service.create({...values, kind: 'text'}, context.user.id),
+    ctx.admin.registerForm({id: 'publish-say', page: 'publish', title: '碎语内容', submitLabel: '发布', fields: newPublishFields,
+      load: async() => ({kind: 'text', status: 'public', allowComments: true, text: '', mediaUrl: ''}),
+      submit: async(values, context) => {
+        if (!['text', 'video'].includes(values.kind ?? 'text')) {
+          throw Object.assign(new Error('Invalid say kind'), {status: 400});
+        }
+        return feedback.adminResult(() => service.create(values, context.user.id),
           'publish', pluginLogger);
       }});
     ctx.admin.registerForm({id: 'edit-say', page: 'edit', title: '碎语内容', submitLabel: '保存修改',
